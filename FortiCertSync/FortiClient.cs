@@ -56,10 +56,21 @@ internal sealed class FortiClient
 
         foreach (var el in results.EnumerateArray())
         {
+            // Skip Factory Certificates
+            var source = el.TryGetProperty("source", out var s) ? s.GetString() : null;
+            if (String.Equals(source, "factory", StringComparison.OrdinalIgnoreCase)) continue;
+
             var name = el.TryGetProperty("name", out var n) ? n.GetString() : null;
             if (string.IsNullOrWhiteSpace(name)) continue;
 
-            var cert = await GetLocalCertAsync(name!, vdom);
+            var vdomlc = vdom; // VDom to use for local cert retrieval, null for global certs
+
+            // Check if global or VDOM certificate
+            var range = el.TryGetProperty("range", out var r) ? r.GetString() : null;
+            if (String.Equals(range, "global", StringComparison.OrdinalIgnoreCase)) vdomlc = null;
+
+            // Retrieve full certificate details to get the PEM content and parse it
+            var cert = await GetLocalCertAsync(name!, vdomlc);
             if (cert != null) list.Add(cert);
         }
         return list;
@@ -69,7 +80,15 @@ internal sealed class FortiClient
     {
         try
         {
-            var url = Url($"/api/v2/cmdb/vpn.certificate/local/{Uri.EscapeDataString(name)}", null, vdom);
+            var url = "";
+            if (string.IsNullOrWhiteSpace(vdom))  {
+                // Global certificates can not be viewed in vpn-certificate
+                url = Url($"/api/v2/cmdb/certificate/local/{Uri.EscapeDataString(name)}", null, null);
+            }  else
+            {
+                url = Url($"/api/v2/cmdb/vpn.certificate/local/{Uri.EscapeDataString(name)}", null, vdom);
+            }
+
             var resp = await _http.GetAsync(url);
             if (!resp.IsSuccessStatusCode)
             {
@@ -104,6 +123,11 @@ internal sealed class FortiClient
             }
 
             var pem = certProp.GetString();
+            if (string.IsNullOrWhiteSpace(pem))
+            {
+                Logger.Warn($"Get cert meta skipped for '{name}': 'certificate' field empty");
+                return null;
+            }
             const string begin = "-----BEGIN CERTIFICATE-----";
             const string end = "-----END CERTIFICATE-----";
             var i = pem!.IndexOf(begin, StringComparison.Ordinal);
